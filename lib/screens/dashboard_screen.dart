@@ -1,3 +1,5 @@
+import "dart:async";
+
 import "package:fl_chart/fl_chart.dart";
 import "package:flutter/material.dart";
 import "package:flutter_animate/flutter_animate.dart";
@@ -37,8 +39,305 @@ String _dashboardFormat12(BuildContext context, TimeOfDay time) =>
     MaterialLocalizations.of(context)
         .formatTimeOfDay(time, alwaysUse24HourFormat: false);
 
+class _GlobalSearchResult {
+  final String title;
+  final String type;
+  final String details;
+  final IconData icon;
+  final int destination;
+
+  const _GlobalSearchResult({
+    required this.title,
+    required this.type,
+    required this.details,
+    required this.icon,
+    required this.destination,
+  });
+}
+
+class _GlobalSearchBar extends StatefulWidget {
+  final ValueChanged<int>? onNavigate;
+
+  const _GlobalSearchBar({this.onNavigate});
+
+  @override
+  State<_GlobalSearchBar> createState() => _GlobalSearchBarState();
+}
+
+class _GlobalSearchBarState extends State<_GlobalSearchBar> {
+  final TextEditingController _controller = TextEditingController();
+  Timer? _searchDebounce;
+  String _inputQuery = "";
+  String _query = "";
+  bool _isSearching = false;
+  List<_GlobalSearchResult> _results = const [];
+  List<Expense>? _searchedExpenses;
+  List<EarningShift>? _searchedShifts;
+  List<FixedBill>? _searchedBills;
+  List<DebtItem>? _searchedDebts;
+  List<PeopleMoneyEntry>? _searchedPeopleMoneyEntries;
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.watch<AppProvider>();
+    _refreshResultsIfDataChanged(provider);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _controller,
+          onChanged: _onSearchChanged,
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            hintText: "Search expenses, earnings, bills, and people...",
+            prefixIcon: const Icon(Icons.search_rounded),
+            suffixIcon: _inputQuery.isNotEmpty
+                ? IconButton(
+                    tooltip: "Clear search",
+                    icon: const Icon(Icons.close_rounded),
+                    onPressed: _clearSearch,
+                  )
+                : null,
+            isDense: true,
+          ),
+        ),
+        if (_inputQuery.trim().isNotEmpty) ...[
+          const SizedBox(height: 8),
+          if (_isSearching)
+            const LinearProgressIndicator()
+          else if (_results.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Text(
+                "No matching records found.",
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.grey.shade600),
+              ),
+            )
+          else
+            ..._results.map(
+              (result) => Card(
+                margin: const EdgeInsets.only(bottom: 6),
+                child: ListTile(
+                  leading: Icon(
+                    result.icon,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  title: Text(result.title),
+                  subtitle: Text("${result.type} • ${result.details}"),
+                  dense: true,
+                  onTap: () => widget.onNavigate?.call(result.destination),
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    setState(() {
+      _inputQuery = value;
+      _isSearching = value.trim().isNotEmpty;
+    });
+
+    final query = value.trim();
+    if (query.isEmpty) {
+      setState(() {
+        _query = "";
+        _results = const [];
+      });
+      return;
+    }
+
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      final provider = context.read<AppProvider>();
+      setState(() {
+        _query = query;
+        _results = _searchResults(provider, query);
+        _rememberSearchedData(provider);
+        _isSearching = false;
+      });
+    });
+  }
+
+  void _clearSearch() {
+    _searchDebounce?.cancel();
+    _controller.clear();
+    setState(() {
+      _inputQuery = "";
+      _query = "";
+      _isSearching = false;
+      _results = const [];
+    });
+  }
+
+  void _refreshResultsIfDataChanged(AppProvider provider) {
+    if (_query.isNotEmpty &&
+        (!identical(_searchedExpenses, provider.expenses) ||
+            !identical(_searchedShifts, provider.shifts) ||
+            !identical(_searchedBills, provider.fixedBills) ||
+            !identical(_searchedDebts, provider.debts) ||
+            !identical(
+              _searchedPeopleMoneyEntries,
+              provider.peopleMoneyEntries,
+            ))) {
+      _results = _searchResults(provider, _query);
+      _rememberSearchedData(provider);
+    }
+  }
+
+  void _rememberSearchedData(AppProvider provider) {
+    _searchedExpenses = provider.expenses;
+    _searchedShifts = provider.shifts;
+    _searchedBills = provider.fixedBills;
+    _searchedDebts = provider.debts;
+    _searchedPeopleMoneyEntries = provider.peopleMoneyEntries;
+  }
+
+  List<_GlobalSearchResult> _searchResults(
+    AppProvider provider,
+    String query,
+  ) {
+    final normalizedQuery = query.toLowerCase();
+    final currency = NumberFormat.currency(locale: "de_DE", symbol: "€");
+    final results = <_GlobalSearchResult>[];
+
+    void addResult({
+      required String title,
+      required String type,
+      required String details,
+      required IconData icon,
+      required int destination,
+      required List<String> searchable,
+    }) {
+      if (searchable.join(" ").toLowerCase().contains(normalizedQuery)) {
+        results.add(_GlobalSearchResult(
+          title: title,
+          type: type,
+          details: details,
+          icon: icon,
+          destination: destination,
+        ));
+      }
+    }
+
+    for (final expense in provider.expenses) {
+      final date = DateFormat("dd MMM yyyy").format(expense.date);
+      final amount = currency.format(expense.price);
+      addResult(
+        title: expense.item,
+        type: "Expense",
+        details: "${expense.category} • $date • $amount",
+        icon: Icons.receipt_long_rounded,
+        destination: 2,
+        searchable: [
+          expense.item,
+          expense.category,
+          expense.paymentMethod,
+          expense.notes,
+          date,
+          amount,
+        ],
+      );
+    }
+
+    for (final shift in provider.shifts) {
+      final date = DateFormat("dd MMM yyyy").format(shift.date);
+      final amount = currency.format(shift.netAmount);
+      addResult(
+        title: shift.category,
+        type: "Earning",
+        details: "${shift.timeline} • $date • $amount",
+        icon: Icons.work_rounded,
+        destination: 1,
+        searchable: [
+          shift.category,
+          shift.timeline,
+          shift.payoutBatch,
+          shift.paymentStatus,
+          shift.depositTo,
+          date,
+          amount,
+        ],
+      );
+    }
+
+    for (final bill in provider.fixedBills) {
+      final amount = currency.format(bill.amount);
+      addResult(
+        title: bill.name,
+        type: "Bill",
+        details: "${bill.category} • ${bill.month} • $amount",
+        icon: Icons.calendar_today_rounded,
+        destination: 4,
+        searchable: [bill.name, bill.category, bill.status, bill.month, amount],
+      );
+    }
+
+    for (final debt in provider.debts) {
+      final amount = currency.format(debt.amount);
+      final date = debt.dueDate == null
+          ? ""
+          : DateFormat("dd MMM yyyy").format(debt.dueDate!);
+      addResult(
+        title: debt.title,
+        type: "Debt",
+        details: "${debt.personName} • ${debt.status} • $amount",
+        icon: Icons.account_balance_wallet_rounded,
+        destination: 3,
+        searchable: [
+          debt.title,
+          debt.personName,
+          debt.category,
+          debt.status,
+          debt.notes,
+          debt.direction,
+          debt.month,
+          date,
+          amount,
+        ],
+      );
+    }
+
+    for (final entry in provider.peopleMoneyEntries) {
+      final date = DateFormat("dd MMM yyyy").format(entry.date);
+      final amount = currency.format(entry.amount);
+      addResult(
+        title: entry.personName,
+        type: "People & Money",
+        details: "${entry.relationship} • $date • $amount",
+        icon: Icons.people_alt_rounded,
+        destination: 3,
+        searchable: [
+          entry.personName,
+          entry.relationship,
+          entry.direction,
+          entry.notes,
+          date,
+          amount,
+        ],
+      );
+    }
+
+    return results;
+  }
+}
+
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  final ValueChanged<int>? onNavigate;
+
+  const DashboardScreen({super.key, this.onNavigate});
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -51,7 +350,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final summary = provider.summary;
     final currency = NumberFormat.currency(locale: "de_DE", symbol: "€");
     final isDark = provider.isDarkMode;
-
     return RefreshIndicator(
       onRefresh: provider.fetchAllData,
       child: ListView(
@@ -65,6 +363,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                _GlobalSearchBar(onNavigate: widget.onNavigate),
+                const SizedBox(height: 16),
+
                 // ─── Hero Net Balance Card ──────────────────────────────
                 Container(
                   padding: const EdgeInsets.all(22),

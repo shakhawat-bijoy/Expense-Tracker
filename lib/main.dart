@@ -199,13 +199,15 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     "Statistics",
   ];
 
-  final List<Widget> _screens = const [
-    DashboardScreen(),
-    EarningsScreen(),
-    ExpensesScreen(),
-    PeopleDebtsScreen(),
-    BillsScreen(),
-    StatisticsScreen(),
+  late final List<Widget> _screens = [
+    DashboardScreen(
+      onNavigate: (index) => setState(() => _selectedIndex = index),
+    ),
+    const EarningsScreen(),
+    const ExpensesScreen(),
+    const PeopleDebtsScreen(),
+    const BillsScreen(),
+    const StatisticsScreen(),
   ];
 
   @override
